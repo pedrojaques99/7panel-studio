@@ -144,10 +144,9 @@ describe('acervo: achar o instrumento sem saber o nome do arquivo', () => {
       expect(chamadas().some(u => u.includes('/api/preview'))).toBe(true)
     })
 
-    /* Sorteou DENTRO do filtro: a gaveta nasce em `vintage`, então o arquivo pedido
-       tem que ser de lá — sortear nos 2797 cairia num hat de bateria quase sempre. */
+    /* Sorteou de qualquer pasta do acervo (sem filtrar pela pasta selecionada). */
     const pedido = chamadas().find(u => u.includes('/api/preview')) as string
-    expect(decodeURIComponent(pedido)).toContain('/vintage/')
+    expect(decodeURIComponent(pedido)).toMatch(/\/samples\/|\/vintage\//)
 
     // e a gaveta não abriu: sortear é o gesto de quem NÃO quer escolher
     expect(screen.queryByRole('dialog', { name: /acervo/i })).toBeNull()

@@ -159,10 +159,12 @@ export function Fabrica({ modo = 'completo' }: { modo?: ModoFabrica } = {}) {
               transition: TRANSICAO,
             }}>GRAVAR OUTRA</button>
         )}
-        <a href="/" style={{
-          marginLeft: 'auto', font: `400 11px/1 ${MONO}`, color: t25,
-          textDecoration: 'none', letterSpacing: '0.06em',
-        }}>voltar ao dashboard</a>
+        {typeof window !== 'undefined' && window.self === window.top && (
+          <a href="/" style={{
+            marginLeft: 'auto', font: `400 11px/1 ${MONO}`, color: t25,
+            textDecoration: 'none', letterSpacing: '0.06em',
+          }}>voltar ao dashboard</a>
+        )}
       </header>
 
       <main style={{ maxWidth: 820, margin: '0 auto', padding: `${ESP.xl}px ${ESP.lg}px 140px` }}>

@@ -897,11 +897,10 @@ export function Tocar({
   const sortearSample = useCallback(() => {
     const pool = (acervo ?? []).filter(i =>
       i.bytes <= ACERVO_LIMITE
-      && (pastaSel === null || (i.pasta || '(raiz)') === pastaSel)
       && i.nome !== sample?.nome)
     if (pool.length === 0) return
     void carregarDoAcervo(pool[Math.floor(Math.random() * pool.length)])
-  }, [acervo, pastaSel, sample?.nome, carregarDoAcervo])
+  }, [acervo, sample?.nome, carregarDoAcervo])
 
   /** Sortear com o acervo ainda não lido: busca e sorteia quando chegar. */
   const [sorteioPendente, setSorteioPendente] = useState(false)

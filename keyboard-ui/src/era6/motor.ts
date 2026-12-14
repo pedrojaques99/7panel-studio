@@ -11,7 +11,7 @@ import * as Tone from 'tone'
 import { resolveUrl } from '../lib/api'
 import {
   N_CAMADAS, PADRAO, MESTRE_PADRAO, TICK_S, SEED, FAIXA,
-  rng, agendar, agendarNotas, agendarGolpes, agendarFrase, passoS, passoFraseS, padraoPerc, notaDoBanco, semitomDaNota,
+  rng, agendar, agendarAmbiente, agendarNotas, agendarGolpes, agendarFrase, passoS, passoFraseS, padraoPerc, notaDoBanco, semitomDaNota,
   PASSOS_FRASE, SOLTA_S, type NotaFrase,
   respiracao, orbita, passoDeriva, comDeriva, derivaVazia, agendarEstalos,
   type Rng, type ParamsCamada, type NomeParam, type Deriva, type ParamsMestre,
@@ -21,6 +21,7 @@ import {
 export type ItemBanco = {
   id: string; fonte: string; licenca: string; caminho: string; dur_s: number
   centroide_hz: number; flatness: number; tipo: string; nota: string; nota_estab: number; apito: boolean
+  peca?: string   // só a bateria curada: bumbo, caixa, chimbal, aberto, perc, prato
 }
 
 /* ── buffers: um decode por sample, reaproveitado ao vivo e no offline ── */
@@ -63,7 +64,7 @@ function envelope(g: Grao, durSaida: number): Float32Array {
   return Float32Array.from({ length: n }, (_, i) => {
     const x = i / (n - 1)
     if (x < a) return g.ganho * Math.sin((x / a) * (Math.PI / 2))
-    if (g.forma === 'golpe') return g.ganho * Math.exp(-5 * (x - a)) * (1 - x)
+    if (g.forma === 'golpe') return g.ganho * Math.exp(-3 * (x - a)) * (1 - x)
     // solta (nota ao vivo, no replay): segura até a tecla subir e cai em SOLTA_S, igual ao que se ouviu tocando
     const solta = g.forma === 'solta' ? Math.max(a, 1 - Math.min(0.5, SOLTA_S / durSaida)) : Math.max(a, 0.65)
     return x <= solta ? g.ganho : g.ganho * (0.5 + 0.5 * Math.cos(((x - solta) / (1 - solta)) * Math.PI))
@@ -84,8 +85,10 @@ type Camada = {
   r: Rng
   prox: number
   entrada: Tone.Gain
+  hp: Tone.Filter
   lp: Tone.Filter
   resp: Tone.Gain
+  envio: Tone.Gain
   vol: Tone.Volume
 }
 
@@ -169,10 +172,18 @@ export class Motor {
   private flutter: Tone.Vibrato
   private sat: Tone.Chebyshev
   // space = envio paralelo pra convolução (o seco nunca perde volume)
+  private salaBus: Tone.Gain
+  private lpEnvio: Tone.Filter
   private salaEnvio: Tone.Gain
   private salaPre: Tone.Delay
   private salaConv: Tone.Convolver
   private salaHp: Tone.Filter
+  private linkDry: Tone.Gain
+  private linkWet: Tone.Gain
+  private linkHp: Tone.Filter
+  private linkLp: Tone.Filter
+  private linkCrush: Tone.BitCrusher
+  private linkGate: Tone.Gain
   private vol: Tone.Volume
   private lim: Tone.Limiter
   private chiado: Tone.Noise
@@ -202,9 +213,12 @@ export class Motor {
   private ultimaMao: number[] = Array(N_CAMADAS).fill(-1e9)
 
   private offline: boolean
+  private readonly raw: BaseAudioContext
 
   constructor(offline = false) {
     this.offline = offline
+    // o contexto é o de quando o motor nasceu: um render offline em paralelo troca o global do Tone
+    this.raw = Tone.getContext().rawContext as BaseAudioContext
     this.soma = new Tone.Gain(1)
     this.lpMestre = new Tone.Filter({ type: 'lowpass', frequency: this.mestre.escuro, rolloff: -24, Q: 0.5 })
     this.wow = new Tone.Vibrato({ frequency: 0.45, depth: 0 })
@@ -212,6 +226,9 @@ export class Motor {
     this.sat = new Tone.Chebyshev({ order: 2, wet: 0.12 })
     // reverb da casa (phi.py): IR de ruído decaindo, abafado, predelay de 89 ms. O Freeverb
     // anterior soava metálico e, por ser crossfade, tirava volume do seco (recusado de ouvido)
+    // cada camada manda a sua parte pro reverb; o passa-baixa repete o do mestre, pra sala não abrir mais que o seco
+    this.salaBus = new Tone.Gain(1)
+    this.lpEnvio = new Tone.Filter({ type: 'lowpass', frequency: this.mestre.escuro, rolloff: -24, Q: 0.5 })
     this.salaEnvio = new Tone.Gain(this.mestre.sala * 0.8)
     this.salaPre = new Tone.Delay(0.089, 0.2)
     this.salaConv = new Tone.Convolver()
@@ -219,16 +236,26 @@ export class Motor {
     this.salaConv.buffer = new Tone.ToneAudioBuffer(irDeSala(Tone.getContext().rawContext as BaseAudioContext))
     this.salaHp = new Tone.Filter({ type: 'highpass', frequency: 200 })   // reverb no grave é lama
     this.vol = new Tone.Volume(this.mestre.volume)
+    // link digital (estilo Funkloch): bandpass telefônico 320–3100 Hz + bit-reduction + packet loss
+    this.linkDry = new Tone.Gain(1)
+    this.linkWet = new Tone.Gain(0)
+    this.linkHp = new Tone.Filter({ type: 'highpass', frequency: 320, rolloff: -24 })
+    this.linkLp = new Tone.Filter({ type: 'lowpass', frequency: 3100, rolloff: -24 })
+    this.linkCrush = new Tone.BitCrusher(10)
+    this.linkGate = new Tone.Gain(1)
     // limitador só de segurança no teto; compressão fica fora (portão de dinâmica 13–28 dB)
     this.lim = new Tone.Limiter(-1)
     this.saida = new Tone.Gain(1)
-    this.soma.chain(this.lpMestre, this.wow, this.flutter, this.sat, this.vol, this.lim, this.saida)
-    this.sat.chain(this.salaEnvio, this.salaPre, this.salaConv, this.salaHp, this.vol)
+    this.soma.chain(this.lpMestre, this.wow, this.flutter, this.sat)
+    this.sat.chain(this.linkDry, this.vol, this.lim, this.saida)
+    this.sat.chain(this.linkHp, this.linkLp, this.linkCrush, this.linkGate, this.linkWet, this.vol)
+    this.salaBus.chain(this.lpEnvio, this.salaEnvio, this.salaPre, this.salaConv, this.salaHp, this.vol)
 
     this.chiado = new Tone.Noise('pink')
     this.chiadoVol = new Tone.Volume(this.mestre.chiado)
     this.ruidoGain = new Tone.Gain(1)
     this.chiado.chain(new Tone.Filter({ type: 'bandpass', frequency: 1400, Q: 0.4 }), this.ruidoGain, this.chiadoVol, this.soma)
+    this.chiadoVol.connect(this.salaBus)
     // sample da fita: entra no mesmo volume do chiado (o knob hiss vira o nível dele), sem o grave
     this.fitaHp = new Tone.Filter({ type: 'highpass', frequency: 180 })
     this.fitaHp.connect(this.chiadoVol)
@@ -236,6 +263,7 @@ export class Motor {
     // só tira o DC dos pops; o caráter vem do banco de cliques, não de filtro
     this.estaloHp = new Tone.Filter({ type: 'highpass', frequency: 120 })
     this.estaloHp.connect(this.soma)
+    this.estaloHp.connect(this.salaBus)
     this.estaloBanco = bancoDeEstalos(Tone.getContext().rawContext as BaseAudioContext)
 
     this.rEstalo = rng(SEED + 100)
@@ -245,23 +273,25 @@ export class Motor {
       const lp = new Tone.Filter({ type: 'lowpass', frequency: PADRAO.lp, rolloff: -12 })
       const resp = new Tone.Gain(1)
       const vol = new Tone.Volume(PADRAO.nivel)
-      entrada.chain(lp, resp, vol, this.soma)
+      const hp = new Tone.Filter({ type: 'highpass', frequency: PADRAO.hp, rolloff: -12 })
+      entrada.chain(hp, lp, resp, vol, this.soma)
+      const envio = new Tone.Gain(PADRAO.envio)
+      vol.chain(envio, this.salaBus)
       this.camadas.push({
         tipo: 'textura', grau: -1, raizSample: null, frase: [],
         params: { ...PADRAO }, derivas: derivaVazia(), desvios: {}, efetivo: { ...PADRAO },
-        sample: null, buf: null, r: rng(SEED + i), prox: 0, entrada, lp, resp, vol,
+        sample: null, buf: null, r: rng(SEED + i), prox: 0, entrada, hp, lp, resp, vol, envio,
       })
     }
     this.aplicarMestre()
   }
 
-  private get raw() { return Tone.getContext().rawContext as BaseAudioContext }
 
   conhecer(itens: ItemBanco[]) { for (const it of itens) this.banco.set(it.id, it) }
 
   iniciar() {
     this.chiado.start()
-    this.proxTick = Tone.now() + 0.05
+    this.proxTick = this.raw.currentTime + 0.15
     this.origem = this.proxTick
     this.proxEstalo = this.proxTick
     for (const c of this.camadas) c.prox = this.proxTick
@@ -305,20 +335,24 @@ export class Motor {
    * quando sobe. Devolve a função de soltar. Com o REC ligado, entra na sessão com o tempo exato da
    * tecla, e o export offline toca igual (forma `solta`).
    */
-  tocarLivre(camada: number, grau: number): () => void {
+  tocarLivre(camada: number, grau: number, semitomCromatico?: number): () => void {
     const c = this.camadas[camada]
     if (!c.buf) return () => {}
     const ctx = this.raw
     const p = c.efetivo
-    const rate = Math.pow(2, semitomDaNota(p, c.raizSample, grau) / 12)
+    const semi = semitomCromatico !== undefined
+      ? (p.pitch ?? 0) + semitomCromatico - (c.raizSample ?? 0)
+      : semitomDaNota(p, c.raizSample, grau)
+    const rate = Math.pow(2, semi / 12)
     const durSample = c.buf.fwd.duration
     const inicio = Math.min(p.pos * durSample, durSample * 0.95)
     const t0 = ctx.currentTime + 0.005
     const src = ctx.createBufferSource()
     src.buffer = c.buf.fwd
+    src.loop = true
     src.playbackRate.value = rate
     const env = ctx.createGain()
-    const ataque = Math.min(p.ataque, 0.05)
+    const ataque = Math.min(Math.max(p.ataque, 0.02), 0.35)
     env.gain.setValueAtTime(0, t0)
     env.gain.linearRampToValueAtTime(0.9, t0 + ataque)
     const pan = ctx.createStereoPanner()
@@ -332,14 +366,15 @@ export class Motor {
         { frac: inicio / durSample, mao: true, deriva: false, sample: c.sample })
     }
     let solto = false
+    const cauda = Math.max(SOLTA_S, 0.45)
     return () => {
       if (solto) return
       solto = true
       const t1 = Math.max(ctx.currentTime, t0 + ataque)
       env.gain.cancelScheduledValues(t1)
-      env.gain.setValueAtTime(0.9, t1)
-      env.gain.linearRampToValueAtTime(0, t1 + SOLTA_S)
-      src.stop(t1 + SOLTA_S + 0.02)
+      env.gain.setValueAtTime(env.gain.value, t1)
+      env.gain.linearRampToValueAtTime(0, t1 + cauda)
+      src.stop(t1 + cauda + 0.03)
       if (this.gravando) {
         this.gravando.eventos.push({ t: t0 - this.gravando.t0, tipo: 'nota', camada, grau, dur: t1 - t0 })
         if (c.sample) this.gravando.samples.add(c.sample)
@@ -354,6 +389,13 @@ export class Motor {
     const n = padraoPerc(c.efetivo).length
     const k = Math.floor((this.raw.currentTime - this.origem) / passoS(c.efetivo.bpm))
     return k < 0 ? -1 : k % n
+  }
+  /** Compasso (0..7) do ciclo de arranjo que está soando; -1 se a camada não é percussão. Só pra tela. */
+  compassoAtual(camada: number): number {
+    const c = this.camadas[camada]
+    if (c.tipo !== 'percussao' || !c.buf) return -1
+    const k = Math.floor((this.raw.currentTime - this.origem) / passoS(c.efetivo.bpm) / 16)
+    return k < 0 ? -1 : k % 8
   }
   async setFita(id: string | null) {
     if (id) {
@@ -423,14 +465,19 @@ export class Motor {
     this.ruidoGain.gain.linearRampToValueAtTime(it ? 0 : 1, t + 1)
   }
 
-  private aplicarMestre(t = Tone.now()) {
+  private aplicarMestre(t = this.raw.currentTime) {
     const m = this.mestre
     this.lpMestre.frequency.linearRampToValueAtTime(m.escuro, t + TICK_S)
+    this.lpEnvio.frequency.linearRampToValueAtTime(m.escuro, t + TICK_S)
     this.wow.depth.linearRampToValueAtTime(m.wow * 0.12, t + TICK_S)
     this.flutter.depth.linearRampToValueAtTime(m.wow * 0.03, t + TICK_S)
     this.chiadoVol.volume.linearRampToValueAtTime(m.chiado, t + TICK_S)
     this.salaEnvio.gain.linearRampToValueAtTime(m.sala * 0.8, t + TICK_S)
     this.vol.volume.linearRampToValueAtTime(m.volume, t + TICK_S)
+    const lk = Math.max(0, Math.min(1, m.link ?? 0))
+    this.linkDry.gain.linearRampToValueAtTime(1 - lk, t + TICK_S)
+    this.linkWet.gain.linearRampToValueAtTime(lk, t + TICK_S)
+    this.linkCrush.bits.value = Math.max(4, Math.round(12 - lk * 7))
   }
 
   /** Processa todos os ticks até `ate` (tempo do contexto). Ao vivo: chamado a cada ~25 ms. */
@@ -478,7 +525,9 @@ export class Motor {
       }
       const e = c.efetivo
       c.lp.frequency.linearRampToValueAtTime(e.lp, fim)
+      c.hp.frequency.linearRampToValueAtTime(e.hp, fim)
       c.vol.volume.linearRampToValueAtTime(e.nivel, fim)
+      c.envio.gain.linearRampToValueAtTime(e.envio, fim)
       c.resp.gain.linearRampToValueAtTime(respiracao(e.respira, fim - this.origem, i / N_CAMADAS), fim)
       if (!c.buf) { c.prox = fim; continue }
       if (c.prox < t) c.prox = t
@@ -497,6 +546,10 @@ export class Motor {
         // a grade da percussão conta da origem da sessão, não do prox
         graos = agendarGolpes(e, durSample, this.origem, t, fim, c.r)
         c.prox = fim
+      } else if (c.tipo === 'ambiente') {
+        const res = agendarAmbiente(e, durSample, c.prox, fim)
+        graos = res.graos
+        c.prox = res.prox
       } else {
         const res = agendar(e, durSample, c.prox, fim, c.r)
         graos = res.graos
@@ -513,6 +566,12 @@ export class Motor {
     for (const s of agendarEstalos(this.mestre.estalo, Math.max(this.proxEstalo, t), fim, this.rEstalo)) {
       this.tocarEstalo(s.t, s.amp)
       this.onEstalo?.(s.t, s.amp)
+    }
+    const lk = Math.max(0, Math.min(1, this.mestre.link ?? 0))
+    if (lk > 0.12 && this.rEstalo() < lk * 0.28) {
+      const queda = 0.025 + this.rEstalo() * 0.065
+      this.linkGate.gain.setValueAtTime(0.04, t)
+      this.linkGate.gain.setValueAtTime(1, t + queda)
     }
     this.onTick?.(t, this.mestre)
     this.proxEstalo = fim
@@ -620,6 +679,17 @@ export class Motor {
     this.mestre = { ...ini.mestre }
     if (ini.fita) { const it = this.banco.get(ini.fita); if (it) await carregarBuffer(it, this.raw); await this.trocarFita(ini.fita, t0) }
     this.aplicarMestre(t0)
+    // o export começa já nos valores da sessão: sem isto o 1º golpe subia a partir do padrão (baixo, abafado, com sala)
+    this.lpMestre.frequency.setValueAtTime(this.mestre.escuro, t0)
+    this.lpEnvio.frequency.setValueAtTime(this.mestre.escuro, t0)
+    this.salaEnvio.gain.setValueAtTime(this.mestre.sala * 0.8, t0)
+    this.vol.volume.setValueAtTime(this.mestre.volume, t0)
+    for (const c of this.camadas) {
+      c.lp.frequency.setValueAtTime(c.params.lp, t0)
+      c.hp.frequency.setValueAtTime(c.params.hp, t0)
+      c.vol.volume.setValueAtTime(c.params.nivel, t0)
+      c.envio.gain.setValueAtTime(c.params.envio, t0)
+    }
     this.proxTick = t0
     this.origem = t0
     this.reiniciarSeeds(s.seed, t0)
@@ -635,31 +705,36 @@ export class Motor {
   dispose() {
     this.chiado.stop()
     this.fitaPlayer?.dispose()
-    for (const c of this.camadas) { c.entrada.dispose(); c.lp.dispose(); c.resp.dispose(); c.vol.dispose() }
-    for (const n of [this.soma, this.lpMestre, this.wow, this.flutter, this.sat, this.salaEnvio, this.salaPre, this.salaConv, this.salaHp, this.vol, this.lim, this.saida, this.chiado, this.chiadoVol, this.ruidoGain, this.fitaHp, this.estaloHp]) n.dispose()
+    for (const c of this.camadas) { c.entrada.dispose(); c.hp.dispose(); c.lp.dispose(); c.resp.dispose(); c.vol.dispose(); c.envio.dispose() }
+    for (const n of [this.soma, this.lpMestre, this.wow, this.flutter, this.sat, this.linkDry, this.linkWet, this.linkHp, this.linkLp, this.linkCrush, this.linkGate, this.salaBus, this.lpEnvio, this.salaEnvio, this.salaPre, this.salaConv, this.salaHp, this.vol, this.lim, this.saida, this.chiado, this.chiadoVol, this.ruidoGain, this.fitaHp, this.estaloHp]) n.dispose()
   }
 }
 
 /** Export offline: refaz a sessão tick a tick e devolve o AudioBuffer normalizado em −0,9 dBFS de pico. */
 export async function renderOffline(s: Sessao, itens: ItemBanco[], sr = 48000,
-  ganchos?: Pick<Motor, 'onGrao' | 'onEstalo' | 'onTick'>): Promise<AudioBuffer> {
+  ganchos?: Pick<Motor, 'onGrao' | 'onEstalo' | 'onTick'>, normalizar = true): Promise<AudioBuffer> {
   const cauda = 4   // s de cauda do reverb depois do fim
+  // a cadeia assenta antes do 1º golpe (em t=0 ele saía uns 3 dB baixo); a folga é cortada no fim
+  const antes = 0.1
   const tb = await Tone.Offline(async () => {
     const m = new Motor(true)
     if (ganchos) Object.assign(m, ganchos)
     m.conhecer(itens)
     m.saida.toDestination()
-    await m.prepararReplay(s, 0)
-    await m.processar(s.dur_s)
-  }, s.dur_s + cauda, 2, sr)
-  const buf = tb.get() as AudioBuffer
+    await m.prepararReplay(s, antes)
+    await m.processar(antes + s.dur_s)
+  }, antes + s.dur_s + cauda, 2, sr)
+  const inteiro = tb.get() as AudioBuffer
+  const corte = Math.round(antes * sr)
+  const buf = new AudioBuffer({ numberOfChannels: inteiro.numberOfChannels, length: inteiro.length - corte, sampleRate: sr })
+  for (let c = 0; c < inteiro.numberOfChannels; c++) buf.copyToChannel(inteiro.getChannelData(c).subarray(corte), c)
   let pico = 0
   for (let c = 0; c < buf.numberOfChannels; c++) {
     const d = buf.getChannelData(c)
     for (let i = 0; i < d.length; i++) pico = Math.max(pico, Math.abs(d[i]))
   }
   // pico entre −1 e −0,8 dBFS (convenção do render.py): normaliza em −0,9
-  if (pico > 0) {
+  if (normalizar && pico > 0) {
     const g = Math.pow(10, -0.9 / 20) / pico
     for (let c = 0; c < buf.numberOfChannels; c++) {
       const d = buf.getChannelData(c)

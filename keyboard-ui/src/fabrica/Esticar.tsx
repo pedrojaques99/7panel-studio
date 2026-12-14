@@ -22,7 +22,7 @@
  *   POST /api/domar {path} devolve {job_id} ; GET /api/domar/status/<job_id>
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { resolveUrl, audioSrc } from '../lib/api'
+import { apiFetch, resolveUrl, audioSrc } from '../lib/api'
 import type { Receita, Destino } from './Medir'
 import {
   ACESO, ACESO_FRACO, ESTADO, ESP, MONO,
@@ -415,6 +415,28 @@ export function Esticar({ path, destino, receita, habilitado, modo = 'completo' 
   const ondaFonte = usePeaks(path)
   const ondaEsticada = usePeaks(res?.path ?? null)
   const ondaDomada = usePeaks(domar?.status === 'done' ? (domar.out || null) : null)
+
+  const [montandoEra6, setMontandoEra6] = useState(false)
+  const [erroEra6, setErroEra6] = useState('')
+  const mandarParaEra6 = useCallback(async () => {
+    const alvo = domar?.out || res?.path
+    if (!alvo || montandoEra6) return
+    setMontandoEra6(true)
+    setErroEra6('')
+    try {
+      const r = await apiFetch('/api/era6/montar-de-fabrica', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: alvo, usar_ia: true }),
+      })
+      const d = await r.json()
+      if (!r.ok) throw new Error(d.error || 'falha ao montar na era6')
+      window.location.href = `/era6?receita=${encodeURIComponent(d.id)}`
+    } catch (e) {
+      setErroEra6(e instanceof Error ? e.message : String(e))
+      setMontandoEra6(false)
+    }
+  }, [domar?.out, res?.path, montandoEra6])
 
   /* gravação nova, e o esticado anterior não vale mais. O reset não mora aqui dentro:
      `Fabrica` monta este componente com `key={path}`, que é como o React zera estado
@@ -887,6 +909,28 @@ export function Esticar({ path, destino, receita, habilitado, modo = 'completo' 
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* ── 5b · ponte direta pra /era6 (análise DSP + IA → mesa montada) ── */}
+      {estado === 'pronto' && res?.path && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: ESP.md, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            disabled={montandoEra6}
+            onClick={mandarParaEra6}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: ESP.xs,
+              padding: '10px 18px', borderRadius: 6,
+              cursor: montandoEra6 ? 'progress' : 'pointer',
+              border: `1px solid ${ACESO}`, background: ACESO_FRACO, color: ACESO,
+              fontFamily: MONO, fontSize: 11, fontWeight: 700, letterSpacing: '0.16em',
+            }}>
+            {montandoEra6 ? 'ANALISANDO E MONTANDO…' : 'MONTAR NA ERA6 →'}
+          </button>
+          <span style={qualificadorTok}>
+            {erroEra6 || 'analisa espectro + IA e abre a /era6 já burilada'}
+          </span>
         </div>
       )}
 

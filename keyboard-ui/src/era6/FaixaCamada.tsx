@@ -16,9 +16,10 @@
  * fileira de passos (PLANO-tipos-camada-era6.md).
  */
 import { useMemo, useState } from 'react'
-import { Dice5, Music2, Orbit, Shuffle, TriangleAlert } from 'lucide-react'
+import { Dice5, Music2, Orbit, Shuffle, TriangleAlert, X } from 'lucide-react'
 import { VintageKnob } from '@/components/ui/vintage-knob'
 import { VintageLed } from '@/components/ui/vintage-led'
+import { VintageXYPad } from '@/components/ui/vintage-xy-pad'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { FAIXA, ESCALAS, MANUAL, NOMES_NOTA, alternarPasso, alternarCelula, escreverNota, padraoPerc, type Deriva, type NomeParam, type ParamsCamada, type TipoCamada, type NotaFrase } from './modelo'
@@ -29,19 +30,22 @@ import { SeletorTipo } from './SeletorTipo'
 import { Passos } from './Passos'
 
 const KNOBS: Record<TipoCamada, { essenciais: NomeParam[]; avancados: NomeParam[] }> = {
-  textura: { essenciais: ['nivel', 'pitch', 'dens', 'tam', 'pos', 'lp'], avancados: ['spray', 'jitter', 'rev', 'pan', 'centro', 'respira'] },
-  melodia: { essenciais: ['nivel', 'raiz', 'escala', 'notas', 'salto', 'notaDur'], avancados: ['ataque', 'bpm', 'pitch', 'pos', 'lp', 'centro', 'pan', 'respira'] },
-  percussao: { essenciais: ['nivel', 'pulsos', 'passos', 'giro', 'prob', 'decai'], avancados: ['bpm', 'fatias', 'humano', 'pitch', 'lp', 'centro', 'pan'] },
+  textura: { essenciais: ['nivel', 'pitch', 'dens', 'tam', 'lp', 'rev'], avancados: ['jitter', 'pan', 'centro', 'respira', 'hp'] },
+  ambiente: { essenciais: ['nivel', 'pitch', 'lp', 'centro', 'pan', 'respira'], avancados: [] },
+  melodia: { essenciais: ['nivel', 'raiz', 'escala', 'notas', 'salto', 'notaDur'], avancados: ['ataque', 'bpm', 'pitch', 'lp', 'hp', 'centro', 'pan', 'respira'] },
+  percussao: { essenciais: ['nivel', 'pulsos', 'passos', 'giro', 'prob', 'decai'], avancados: ['bpm', 'swing', 'fatias', 'humano', 'pitch', 'lp', 'centro', 'pan'] },
 }
 // melodia escrita: notes/leap/length não valem (quem decide é a grade); o tempo da grade é o bpm
-const KNOBS_FRASE = { essenciais: ['nivel', 'raiz', 'escala', 'bpm', 'ataque', 'lp'] as NomeParam[], avancados: ['pitch', 'pos', 'centro', 'pan', 'respira'] as NomeParam[] }
+const KNOBS_FRASE = { essenciais: ['nivel', 'raiz', 'escala', 'bpm', 'ataque', 'lp'] as NomeParam[], avancados: ['pitch', 'hp', 'centro', 'pan', 'respira'] as NomeParam[] }
 // escolha (raiz, escala, bpm, tamanho do padrão) não anda sozinha: harmonia e tempo mudam só pela mão
 const SEM_DRIFT = new Set<NomeParam>(['nivel', 'respira', 'jitter', 'raiz', 'escala', 'bpm', 'passos', 'fatias', 'mascara'])
 // o banco etiqueta em PT; a tela fala inglês
 const TIPO_EN: Record<string, string> = { textura: 'texture', ruido: 'noise', tonal: 'tonal', transiente: 'transient' }
 
-export function SeletorSample({ itens, atual, onEscolher, vazio = 'choose sample' }: {
+export function SeletorSample({ itens, atual, onEscolher, vazio = 'choose sample', sugeridos }: {
   itens: ItemBanco[]; atual: string | null; onEscolher: (id: string | null) => void; vazio?: string
+  /** ids indicados pra esta peça: aparecem no topo da lista, na ordem dada */
+  sugeridos?: string[]
 }) {
   const [aberto, setAberto] = useState(false)
   const grupos = useMemo(() => {
@@ -58,7 +62,9 @@ export function SeletorSample({ itens, atual, onEscolher, vazio = 'choose sample
           <Music2 size={12} style={{ flexShrink: 0 }} />
           {it ? (
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              <span style={{ color: 'var(--vintage-text-muted)' }}>{it.fonte} </span>{it.id.split('/')[1]}
+              {/* na bateria a linha já diz a peça: sobra só o nome do som */}
+              {it.peca ? it.id.split('/')[1].slice(it.peca.length + 1)
+                : <><span style={{ color: 'var(--vintage-text-muted)' }}>{it.fonte} </span>{it.id.split('/')[1]}</>}
             </span>
           ) : <span style={{ color: 'var(--vintage-text-muted)' }}>{vazio}</span>}
           {it?.licenca.startsWith('⚠') && (
@@ -75,6 +81,16 @@ export function SeletorSample({ itens, atual, onEscolher, vazio = 'choose sample
             {atual && (
               <CommandGroup heading="current">
                 <CommandItem value="__tirar" onSelect={() => { onEscolher(null); setAberto(false) }}>remove sample</CommandItem>
+              </CommandGroup>
+            )}
+            {!!sugeridos?.length && (
+              <CommandGroup heading="suggested">
+                {sugeridos.flatMap(id => itens.find(i => i.id === id) ?? []).map(i => (
+                  <CommandItem key={i.id} value={`suggested ${i.id}`} onSelect={() => { onEscolher(i.id); setAberto(false) }}>
+                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{i.id.split('/')[1]}</span>
+                    <span style={{ ...estilo.rotulo, fontSize: 9 }}>{i.id === atual ? 'in use' : i.licenca.startsWith('⚠') ? 'check license' : i.licenca}</span>
+                  </CommandItem>
+                ))}
               </CommandGroup>
             )}
             {grupos.map(([fonte, lista]) => (
@@ -97,7 +113,7 @@ export function SeletorSample({ itens, atual, onEscolher, vazio = 'choose sample
   )
 }
 
-function Knob({ p, params, derivas, size, onParam, onDeriva }: {
+export function Knob({ p, params, derivas, size, onParam, onDeriva }: {
   p: NomeParam; params: ParamsCamada; derivas: Record<NomeParam, Deriva>; size: number
   onParam: (p: NomeParam, v: number) => void; onDeriva: (p: NomeParam, d: Deriva) => void
 }) {
@@ -117,20 +133,27 @@ function Knob({ p, params, derivas, size, onParam, onDeriva }: {
   )
 }
 
-export function FaixaCamada({ indice, tipo, params, derivas, sample, itens, focada, piscando, passoAtual, onTipo, onParam, onDeriva, onSample, onFocar, onSortear, onAleatorio,
-  frase, passoFrase, gravandoFrase, encaixe, onEncaixe, onFrase, onRecFrase, onPrevia }: {
+export function FaixaCamada({ indice, tipo, params, derivas, sample, itens, focada, piscando, passoAtual, mudo, solo, onMudo, onSolo, onLimpar, onTipo, onParam, onDeriva, onSample, onFocar, onSortear, onAleatorio, onDriftAleatorio, onLimparDrift,
+  frase, passoFrase, gravandoFrase, encaixe, onEncaixe, onFrase, onRecFrase, onPrevia, onSegurar, onSegurarCromatico }: {
   indice: number
   tipo: TipoCamada
-  passoAtual: number
+  passoAtual?: number
+  mudo?: boolean
+  solo?: boolean
+  onMudo?: () => void
+  onSolo?: () => void
+  onLimpar?: () => void
   onTipo: (t: TipoCamada) => void
-  frase: NotaFrase[]
-  passoFrase: number
-  gravandoFrase: boolean
-  encaixe: boolean
-  onEncaixe: () => void
-  onFrase: (f: NotaFrase[]) => void
-  onRecFrase: () => void
-  onPrevia: (grau: number) => void
+  frase?: NotaFrase[]
+  passoFrase?: number
+  gravandoFrase?: boolean
+  encaixe?: boolean
+  onEncaixe?: () => void
+  onFrase?: (f: NotaFrase[]) => void
+  onRecFrase?: () => void
+  onPrevia?: (grau: number) => void
+  onSegurar?: (grau: number) => () => void
+  onSegurarCromatico?: (semitom: number) => () => void
   params: ParamsCamada
   derivas: Record<NomeParam, Deriva>
   sample: string | null
@@ -143,54 +166,156 @@ export function FaixaCamada({ indice, tipo, params, derivas, sample, itens, foca
   onFocar: () => void
   onSortear: () => void
   onAleatorio: () => void
+  onDriftAleatorio?: () => void
+  onLimparDrift?: () => void
 }) {
-  const { essenciais, avancados } = tipo === 'melodia' && frase.length ? KNOBS_FRASE : KNOBS[tipo]
-  // só conta o drift dos knobs deste tipo: o dos outros tipos fica guardado, mas não aparece
+  const [mais, setMais] = useState(false)
+  const wide = tipo === 'melodia' || tipo === 'percussao'
+  const fraseSegura = frase ?? []
+  const { essenciais, avancados } = tipo === 'melodia' && fraseSegura.length ? KNOBS_FRASE : (KNOBS[tipo] ?? KNOBS.textura)
   const drifts = [...essenciais, ...avancados].filter(p => derivas[p]?.ligada)
-  const avancadosVisiveis = focada ? avancados : avancados.filter(p => derivas[p]?.ligada)
-  const knobs = sample ? [...essenciais, ...avancadosVisiveis] : []
   const resumo = tipo === 'melodia' ? `${NOMES_NOTA[params.raiz % 12]} ${ESCALAS[params.escala]?.nome ?? ''}`
     : tipo === 'percussao' ? `${Math.round(params.bpm)} bpm` : null
+  const knobsWide = focada ? [...essenciais, ...avancados.filter(p => !essenciais.includes(p))] : essenciais
+  const knobsCompacta = mais ? [...essenciais, ...avancados] : essenciais
+
   return (
     <section onClick={onFocar} aria-current={focada || undefined}
-      style={{ ...estilo.painel, borderColor: focada ? 'var(--vintage-value)' : 'var(--vintage-border)', padding: sample ? 10 : '6px 10px', gap: 8, cursor: focada ? 'default' : 'pointer' }}>
-      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+      style={{
+        ...estilo.painel,
+        gridColumn: wide ? '1 / -1' : undefined,
+        borderColor: focada ? 'var(--vintage-accent)' : 'var(--vintage-border)',
+        padding: wide ? 10 : 7,
+        gap: wide ? 8 : 5,
+        minWidth: 0,
+        height: wide ? undefined : '100%',
+        cursor: focada ? 'default' : 'pointer',
+      }}>
+      {/* Topo: em wide fica numa linha só; na tira compacta quebra em tipo + sample */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: wide ? 'nowrap' : 'wrap' }}>
         <VintageLed color="orange" size="sm" active={piscando} />
-        <span style={{ ...estilo.rotulo, width: 14, color: focada ? 'var(--vintage-value)' : undefined }}>{indice + 1}</span>
-        <SeletorTipo tipo={tipo} onTipo={onTipo} />
-        <SeletorSample itens={itens} atual={sample} onEscolher={onSample} />
-        {sample && resumo && <span style={{ ...estilo.rotulo, fontSize: 9, color: 'var(--vintage-value)', whiteSpace: 'nowrap' }}>{resumo}</span>}
+        <span style={{ ...estilo.rotulo, fontSize: 10, color: focada ? 'var(--vintage-accent)' : 'var(--vintage-value)' }}>
+          {indice + 1}
+        </span>
+        {wide && <SeletorTipo tipo={tipo} onTipo={onTipo} />}
+        {wide && <SeletorSample itens={itens} atual={sample} onEscolher={onSample} />}
+        {resumo && <span style={{ ...estilo.rotulo, fontSize: 9, color: 'var(--vintage-text-muted)', whiteSpace: 'nowrap' }}>{resumo}</span>}
+        <span style={{ flex: 1 }} />
         {sample && (
-          <span title="right-click any knob to let it drift on its own. On pan, drift orbits left and right. Not on level, detune or swell."
-            style={{ ...estilo.rotulo, fontSize: 9, display: 'inline-flex', alignItems: 'center', gap: 4, color: drifts.length ? 'var(--vintage-accent)' : 'var(--vintage-text-dim)' }}>
-            <Orbit size={12} /> {drifts.length ? `${drifts.length} drift` : 'drift'}
-          </span>
+          <>
+            <button type="button" onClick={e => { e.stopPropagation(); onMudo?.() }}
+              aria-pressed={!!mudo} title="mute layer"
+              style={{ ...estilo.botao(!!mudo), padding: '1px 5px', fontSize: 9, color: mudo ? 'var(--vintage-meter-red)' : undefined }}>
+              M
+            </button>
+            <button type="button" onClick={e => { e.stopPropagation(); onSolo?.() }}
+              aria-pressed={!!solo} title="solo layer"
+              style={{ ...estilo.botao(!!solo), padding: '1px 5px', fontSize: 9, color: solo ? 'var(--vintage-accent)' : undefined }}>
+              S
+            </button>
+            {wide && (
+              <button type="button"
+                title="click: generative granular drift (3–5 knobs) · right-click: clear drifts"
+                aria-label="generative drift"
+                onClick={e => { e.stopPropagation(); onDriftAleatorio?.() }}
+                onContextMenu={e => { e.preventDefault(); e.stopPropagation(); onLimparDrift?.() }}
+                style={{ ...estilo.botao(drifts.length > 0), padding: '2px 7px', fontSize: 9, gap: 4, color: drifts.length ? 'var(--vintage-accent)' : 'var(--vintage-text-dim)' }}>
+                <Orbit size={11} /> {drifts.length ? `${drifts.length} drift` : 'drift'}
+              </button>
+            )}
+          </>
         )}
-        <button type="button" className="era6-foco" aria-label="random sample"
-          title={tipo === 'melodia' ? 'random tonal sample' : tipo === 'percussao' ? 'random transient sample' : 'random sample (texture or noise)'}
-          onClick={e => { e.stopPropagation(); onSortear() }} style={estilo.botaoIcone()}><Dice5 size={13} /></button>
-        {sample && focada && (
-          <button type="button" className="era6-foco" title="randomize this layer's knobs (level stays)" aria-label="randomize knobs"
-            onClick={e => { e.stopPropagation(); onAleatorio() }} style={estilo.botaoIcone()}><Shuffle size={13} /></button>
+        {wide && (
+          <>
+            <button type="button" className="era6-foco" aria-label="random sample"
+              title="random sample for this layer type"
+              onClick={e => { e.stopPropagation(); onSortear() }} style={{ ...estilo.botaoIcone(), padding: 2 }}><Dice5 size={13} /></button>
+            {sample && (
+              <button type="button" className="era6-foco" title="randomize knobs" aria-label="randomize knobs"
+                onClick={e => { e.stopPropagation(); onAleatorio() }} style={{ ...estilo.botaoIcone(), padding: 2 }}><Shuffle size={13} /></button>
+            )}
+          </>
         )}
+        <button type="button" className="era6-foco" title="close layer" aria-label="close layer"
+          onClick={e => { e.stopPropagation(); onLimpar?.() }} style={{ ...estilo.botaoIcone(), padding: 2 }}><X size={12} /></button>
       </div>
-      {sample && tipo === 'melodia' && (
-        <GradeMelodia frase={frase} raiz={params.raiz} escala={params.escala} atual={passoFrase} gravando={gravandoFrase} encaixe={encaixe} onEncaixe={onEncaixe}
-          onAlternar={(k, g) => onFrase(alternarCelula(frase, k, g))}
-          onEscrever={(k, g, len) => onFrase(escreverNota(frase, k, g, len))}
-          onLimpar={() => onFrase([])} onRec={onRecFrase} onPrevia={onPrevia} />
+
+      {!wide && (
+        <>
+          <div onClick={e => e.stopPropagation()} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+            <SeletorTipo tipo={tipo} onTipo={onTipo} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+              <button type="button" className="era6-foco" aria-label="random sample"
+                title="random sample"
+                onClick={e => { e.stopPropagation(); onSortear() }} style={{ ...estilo.botaoIcone(), padding: 2 }}><Dice5 size={12} /></button>
+              {sample && (
+                <button type="button" className="era6-foco" title="randomize knobs" aria-label="randomize knobs"
+                  onClick={e => { e.stopPropagation(); onAleatorio() }} style={{ ...estilo.botaoIcone(), padding: 2 }}><Shuffle size={12} /></button>
+              )}
+            </div>
+          </div>
+          <SeletorSample itens={itens} atual={sample} onEscolher={onSample} />
+        </>
       )}
-      {sample && tipo === 'percussao' && (
-        <Passos padrao={padraoPerc(params)} atual={passoAtual} manual={params.mascara >= MANUAL}
-          onAlternar={k => onParam('mascara', alternarPasso(params, k))} />
+
+      {sample && wide && (
+        <div onClick={e => e.stopPropagation()} style={{ display: 'grid', gap: 10 }}>
+          {tipo === 'melodia' && onFrase && onRecFrase && onEncaixe && onPrevia && (
+            <GradeMelodia frase={fraseSegura} raiz={params.raiz} escala={params.escala} atual={passoFrase ?? -1} gravando={!!gravandoFrase} encaixe={!!encaixe} onEncaixe={onEncaixe}
+              onAlternar={(k, g) => onFrase(alternarCelula(fraseSegura, k, g))}
+              onEscrever={(k, g, len) => onFrase(escreverNota(fraseSegura, k, g, len))}
+              onLimpar={() => onFrase([])} onSubstituir={onFrase} onRec={onRecFrase} onPrevia={onPrevia} onSegurar={onSegurar} onSegurarCromatico={onSegurarCromatico} onFocar={onFocar} />
+          )}
+          {tipo === 'percussao' && (
+            <Passos padrao={padraoPerc(params)} atual={passoAtual ?? -1} manual={params.mascara >= MANUAL}
+              onAlternar={k => onParam('mascara', alternarPasso(params, k))} />
+          )}
+          <div style={{ display: 'grid', gridTemplateColumns: '104px minmax(0, 1fr)', gap: 12, alignItems: 'center' }}>
+            <VintageXYPad size={100} value={{ x: params.pos, y: params.spray }} labelX="pos" labelY="spray"
+              onChange={(x, y) => { onParam('pos', x); onParam('spray', y) }} />
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 10px', alignItems: 'center' }}>
+              {knobsWide.map(p => (
+                <Knob key={p} p={p} params={params} derivas={derivas} size={42} onParam={onParam} onDeriva={onDeriva} />
+              ))}
+            </div>
+          </div>
+        </div>
       )}
-      {knobs.length > 0 && (
-        // os knobs não focam a camada: girar um knob não pode trocar a camada da mão/XY
-        <div onClick={e => e.stopPropagation()}
-          style={{ display: 'grid', gridTemplateColumns: `repeat(auto-fit, minmax(${focada ? 70 : 60}px, 1fr))`, gap: '4px 6px' }}>
-          {knobs.map(p => (
-            <Knob key={p} p={p} params={params} derivas={derivas} size={focada ? 52 : 44} onParam={onParam} onDeriva={onDeriva} />
-          ))}
+
+      {sample && !wide && (
+        <div onClick={e => e.stopPropagation()} style={{ display: 'grid', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <button type="button"
+              title="click: generative granular drift (3–5 knobs) · right-click: clear drifts"
+              aria-label="generative drift"
+              onClick={e => { e.stopPropagation(); onDriftAleatorio?.() }}
+              onContextMenu={e => { e.preventDefault(); e.stopPropagation(); onLimparDrift?.() }}
+              style={{
+                ...estilo.botao(drifts.length > 0),
+                flex: 1, justifyContent: 'center', padding: '2px 6px', fontSize: 9, gap: 4,
+                color: drifts.length ? 'var(--vintage-accent)' : 'var(--vintage-text-dim)',
+              }}>
+              <Orbit size={11} /> {drifts.length ? `${drifts.length} drift` : 'drift'}
+            </button>
+            {avancados.length > 0 && (
+              <button type="button" onClick={e => { e.stopPropagation(); setMais(m => !m) }}
+                aria-expanded={mais} title="more knobs"
+                style={{ ...estilo.botao(mais), padding: '2px 7px', fontSize: 9 }}>
+                {mais ? 'less' : 'more'}
+              </button>
+            )}
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: '8px 16px' }}>
+            {tipo !== 'ambiente' && (
+              <VintageXYPad size={104} value={{ x: params.pos, y: params.spray }} labelX="pos" labelY="spray"
+                onChange={(x, y) => { onParam('pos', x); onParam('spray', y) }} />
+            )}
+            <div style={{ flex: '1 1 180px', display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px 2px', justifyItems: 'center' }}>
+              {knobsCompacta.map(p => (
+                <Knob key={p} p={p} params={params} derivas={derivas} size={36} onParam={onParam} onDeriva={onDeriva} />
+              ))}
+            </div>
+          </div>
         </div>
       )}
     </section>

@@ -9,6 +9,7 @@ import {
   type Deriva, type NomeParam, type ParamsCamada, type ParamsMestre, type Rng, type TipoCamada, type NotaFrase,
 } from './modelo'
 import type { ItemBanco } from './motor'
+import { ESTILOS, comBateria, temBateria } from './bateria'
 
 export type Preset = {
   nome: string
@@ -130,26 +131,76 @@ export const PRESETS_FABRICA: Preset[] = [
  * - as outras podem ser tonais: o sortearParams já joga o pitch pra oitava de baixo
  * - deriva de posição ligada em metade das camadas
  * - fita com sample em 1 de cada 3 sorteios
+ * - bateria (bateria.ts) em metade dos sorteios: aí são 2 texturas + 1 melodia + 3 peças
  */
 export function sortearMesa(itens: ItemBanco[], r: Rng, atual: ParamsMestre): Preset {
   const um = <T,>(xs: T[]) => xs[Math.floor(r() * xs.length)]
   const cama = itens.filter(i => (i.tipo === 'ruido' || i.tipo === 'textura') && i.dur_s > 20)
   const camaIphone = cama.filter(i => i.fonte === 'iphone')
+  const tonais = itens.filter(i => i.tipo === 'tonal' && i.dur_s > 1)
+  const transientes = itens.filter(i => i.tipo === 'transiente')
   const resto = itens.filter(i => i.tipo !== 'transiente' && i.dur_s > 2)
-  const ativas = 3 + Math.floor(r() * 3)
+
+  const bateria = temBateria(itens) && r() < 0.5
+  const qtdTex = bateria ? 2 : 3
+  const qtdMel = !bateria && r() < 0.45 ? 2 : 1   // TEX + 1 (no máx 2) camadas MEL
+  const ativas = qtdTex + qtdMel
   const s: (string | null)[] = Array(N_CAMADAS).fill(null)
+  const ts: TipoCamada[] = Array(N_CAMADAS).fill('textura')
+  const fs: NotaFrase[][] = Array.from({ length: N_CAMADAS }, () => [])
+
+  const raizComum = Math.floor(r() * 12)
+  const escalaComum = Math.floor(r() * 4)
+  const bpmComum = 56 + Math.floor(r() * 22)
+
+  // Camadas 0..2: base (AMB field recording ~55% das vezes, senão TEX) + 2 texturas
   s[0] = (camaIphone.length && r() < 0.7 ? um(camaIphone) : um(cama.length ? cama : itens))?.id ?? null
-  for (let i = 1; i < ativas; i++) s[i] = um(resto.length ? resto : itens)?.id ?? null
+  ts[0] = camaIphone.length && r() < 0.55 ? 'ambiente' : 'textura'
+  for (let i = 1; i < qtdTex; i++) {
+    s[i] = um(resto.length ? resto : itens)?.id ?? null
+    ts[i] = 'textura'
+  }
+
+  // Camadas 3..(3+qtdMel-1): 1 ou no máximo 2 melodias com frase esparsa na escala comum
+  for (let m = qtdTex; m < ativas; m++) {
+    const poolMel = tonais.length ? tonais : (resto.length ? resto : itens)
+    s[m] = um(poolMel)?.id ?? null
+    ts[m] = 'melodia'
+    const passos = [0, 2, 4, 6, 8, 10, 12, 14].filter(() => r() > 0.55)
+    const escolhidos = passos.length ? passos.slice(0, 5) : [0, 8]
+    fs[m] = escolhidos.map(p => ({ passo: p, grau: Math.floor(r() * 6), len: 2 + Math.floor(r() * 3) }))
+  }
+
+  // Camada extra opcional de percussão euclidiana (PERC) no slot livre
+  if (!bateria && ativas < N_CAMADAS && transientes.length && r() < 0.65) {
+    s[ativas] = um(transientes)?.id ?? null
+    ts[ativas] = 'percussao'
+  }
+
   const camadas = s.map((id, i) => {
     const p = sortearParams({ ...PADRAO }, r)
-    return { ...p, nivel: id ? (i === 0 ? -6 : -9 - r() * 5) : PADRAO.nivel }
+    return {
+      ...p,
+      raiz: raizComum,
+      escala: escalaComum,
+      bpm: bpmComum,
+      nivel: id ? (i === 0 ? -6 : ts[i] === 'melodia' ? -7 - r() * 3 : -10 - r() * 5) : PADRAO.nivel,
+    }
   })
   const d = Array.from({ length: N_CAMADAS }, derivaVazia)
-  s.forEach((id, i) => { if (id && r() < 0.5) d[i].pos = { ligada: true, quanto: 0.2 + r() * 0.3 } })
+  const driftPool: NomeParam[] = ['pos', 'spray', 'tam', 'dens', 'lp', 'rev', 'pan', 'centro']
+  s.forEach((id, i) => {
+    if (!id) return
+    const qtd = 2 + Math.floor(r() * 2)
+    const picks = [...driftPool].sort(() => r() - 0.5).slice(0, qtd)
+    for (const kp of picks) d[i][kp] = { ligada: true, quanto: +(0.2 + r() * 0.35).toFixed(2) }
+  })
   const ruidos = itens.filter(i => i.tipo === 'ruido' && i.dur_s > 20)
-  return {
+  const mesa: Preset = {
     nome: 'random',
     samples: s,
+    tipos: ts,
+    frases: fs,
     camadas,
     derivas: d,
     fita: ruidos.length && r() < 0.33 ? um(ruidos).id : null,
@@ -162,4 +213,5 @@ export function sortearMesa(itens: ItemBanco[], r: Rng, atual: ParamsMestre): Pr
       sala: 0.25 + r() * 0.35,
     },
   }
+  return bateria ? comBateria(mesa, ESTILOS[Math.floor(r() * ESTILOS.length)], itens, r) : mesa
 }

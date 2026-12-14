@@ -4,7 +4,7 @@
  * 6 barras com a densidade de cada camada, na cor do sample. Duas cenas diferentes se
  * reconhecem de relance, sem nome nem texto.
  */
-import { ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Dice5, RotateCcw } from 'lucide-react'
 import { FIBO, FAIXA, type Cena } from './modelo'
 import type { RGB } from './pintura'
 import { estilo } from './estilo'
@@ -25,7 +25,7 @@ function Digital({ cena, cores }: { cena: Cena; cores: RGB[] }) {
   )
 }
 
-export function Cenas({ cenas, cores, morphS, progresso, alvo, onGuardar, onIr, onTempo }: {
+export function Cenas({ cenas, cores, morphS, progresso, alvo, onGuardar, onIr, onTempo, onGerar }: {
   cenas: (Cena | null)[]
   cores: (RGB[] | null)[]
   morphS: number
@@ -34,13 +34,19 @@ export function Cenas({ cenas, cores, morphS, progresso, alvo, onGuardar, onIr, 
   onGuardar: (k: number) => void
   onIr: (k: number) => void
   onTempo: (s: number) => void
+  onGerar?: () => void
 }) {
   const i = TEMPOS.indexOf(morphS as (typeof TEMPOS)[number])
   const passo = (d: number) => onTempo(TEMPOS[Math.min(TEMPOS.length - 1, Math.max(0, i + d))])
   return (
     <section style={estilo.painel}>
-      <div style={{ display: 'flex', alignItems: 'center' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
         <span style={{ ...estilo.rotulo, flex: 1 }}>scenes</span>
+        {onGerar && (
+          <button type="button" aria-label="generate scenes" title="generate A/B/C morph scenes" onClick={onGerar} style={estilo.botaoIcone()}>
+            <Dice5 size={12} />
+          </button>
+        )}
         <button type="button" aria-label="shorter morph" onClick={() => passo(-1)} style={estilo.botaoIcone()}><ChevronLeft size={12} /></button>
         <span style={{ ...estilo.rotulo, color: 'var(--vintage-value)', minWidth: 64, textAlign: 'center' }}>morph {morphS}s</span>
         <button type="button" aria-label="longer morph" onClick={() => passo(1)} style={estilo.botaoIcone()}><ChevronRight size={12} /></button>

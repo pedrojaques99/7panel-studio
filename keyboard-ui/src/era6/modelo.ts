@@ -53,6 +53,15 @@ export type ParamsCamada = {
   giro: number       // rotação do padrão
   prob: number       // 0..1 chance de cada pulso tocar
   humano: number     // ms de atraso aleatório por golpe
+  swing: number      // 0..1 atrasa as semicolcheias ímpares (1 = quase tercina)
+  acento: number     // 0..1 quanto os golpes fora do tempo ficam mais fracos
+  virada: number     // 0..1 chance de golpe extra no fim do 4º compasso
+  envio: number      // 0..1 quanto a camada vai pro reverb (o knob space do mestre é o total)
+  mascaraB: number   // segundo padrão da percussão (0 = não tem)
+  formaB: number     // 8 bits: compassos do ciclo que tocam o padrão B
+  kit: number        // estilo de bateria que escreveu a peça (1 = o primeiro de ESTILOS; 0 = nenhum)
+  hp: number         // Hz, passa-altas da camada (20 = aberto)
+  forma: number      // arranjo: 8 bits, um por compasso do ciclo (FORMA_CHEIA = toca sempre)
   fatias: number     // o sample é cortado em N golpes; cada pulso sorteia uma fatia
   decai: number      // s, duração do golpe
   mascara: number    // 0 = padrão euclidiano; >= MANUAL = passos clicados à mão (bits 0..15)
@@ -70,6 +79,7 @@ export const FAIXA: Record<NomeParam, { min: number; max: number; log?: boolean;
   pan:     { min: 0, max: 1, rotulo: 'width', fmt: v => `${Math.round(v * 100)}%` },
   centro:  { min: -1, max: 1, rotulo: 'pan', fmt: v => Math.abs(v) < 0.05 ? 'C' : `${v < 0 ? 'L' : 'R'}${Math.round(Math.abs(v) * 100)}` },
   lp:      { min: 150, max: 12000, log: true, rotulo: 'cutoff', fmt: v => v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}` },
+  hp:      { min: 20, max: 2000, log: true, rotulo: 'low cut', fmt: v => (v <= 21 ? 'off' : `${Math.round(v)}`) },
   nivel:   { min: -48, max: 6, rotulo: 'level', fmt: v => `${v.toFixed(0)}dB` },
   respira: { min: 0, max: 55, rotulo: 'swell', fmt: v => v < 1 ? 'off' : `${fiboMaisProximo(v)}s` },
   raiz:    { min: 0, max: 11, rotulo: 'root', fmt: v => NOMES_NOTA[Math.round(v) % 12] },
@@ -84,14 +94,22 @@ export const FAIXA: Record<NomeParam, { min: number; max: number; log?: boolean;
   giro:    { min: 0, max: 15, rotulo: 'rotate', fmt: v => `${Math.round(v)}` },
   prob:    { min: 0, max: 1, rotulo: 'chance', fmt: v => `${Math.round(v * 100)}%` },
   humano:  { min: 0, max: 60, rotulo: 'humanize', fmt: v => `${Math.round(v)}ms` },
+  swing:   { min: 0, max: 1, rotulo: 'swing', fmt: v => `${Math.round(v * 100)}%` },
+  acento:  { min: 0, max: 1, rotulo: 'accent', fmt: v => `${Math.round(v * 100)}%` },
+  virada:  { min: 0, max: 1, rotulo: 'fill', fmt: v => `${Math.round(v * 100)}%` },
+  envio:   { min: 0, max: 1, rotulo: 'reverb', fmt: v => `${Math.round(v * 100)}%` },
+  mascaraB: { min: 0, max: 2 * 65536 - 1, rotulo: 'pattern b', fmt: v => (v >= 65536 ? 'hand' : 'off') },
+  formaB:  { min: 0, max: 255, rotulo: 'b bars', fmt: v => `${Math.round(v)}` },
+  kit:     { min: 0, max: 32, rotulo: 'kit', fmt: v => `${Math.round(v)}` },
+  forma:   { min: 0, max: 255, rotulo: 'bars', fmt: v => `${Math.round(v)}` },
   fatias:  { min: 1, max: 16, rotulo: 'slices', fmt: v => `${Math.round(v)}` },
   decai:   { min: 0.02, max: 2, log: true, rotulo: 'decay', fmt: v => v < 1 ? `${Math.round(v * 1000)}ms` : `${v.toFixed(1)}s` },
   mascara: { min: 0, max: 2 * 65536 - 1, rotulo: 'pattern', fmt: v => (v >= 65536 ? 'hand' : 'euclid') },
 }
 
 /* ── tipos de camada ── */
-export type TipoCamada = 'textura' | 'melodia' | 'percussao'
-export const TIPOS: TipoCamada[] = ['textura', 'melodia', 'percussao']
+export type TipoCamada = 'textura' | 'melodia' | 'percussao' | 'ambiente'
+export const TIPOS: TipoCamada[] = ['textura', 'melodia', 'percussao', 'ambiente']
 export const NOMES_NOTA = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
 // menor na frente: o estilo é escuro. O semitom de cada grau sai do chroma do tonal ("101101011010")
 export const ESCALAS = [
@@ -102,9 +120,9 @@ export const ESCALAS = [
 }))
 export const MANUAL = 65536
 // params inteiros: grau de escala, passo e fatia não existem pela metade
-const INTEIROS = new Set<NomeParam>(['pitch', 'raiz', 'escala', 'passos', 'pulsos', 'giro', 'fatias', 'mascara', 'bpm'])
+const INTEIROS = new Set<NomeParam>(['pitch', 'raiz', 'escala', 'passos', 'pulsos', 'giro', 'fatias', 'mascara', 'bpm', 'forma', 'mascaraB', 'formaB', 'kit'])
 // params de escolha: no morph trocam no meio, não passam por valores intermediários
-const DEGRAU = new Set<NomeParam>(['respira', 'raiz', 'escala', 'mascara'])
+const DEGRAU = new Set<NomeParam>(['respira', 'raiz', 'escala', 'mascara', 'forma', 'mascaraB', 'formaB', 'kit'])
 
 /** Nome de nota do banco ("D#") → 0..11. Sem nota legível = null (a melodia transpõe a partir de C). */
 export function notaDoBanco(nota: string | undefined): number | null {
@@ -130,7 +148,7 @@ export const PADRAO: ParamsCamada = {
   pos: 0.3, spray: 0.08, tam: 180, dens: 12, pitch: 0, jitter: 8, rev: 0.15,
   pan: 0.5, centro: 0, lp: 2200, nivel: -12, respira: 0,
   raiz: 0, escala: 0, notas: 10, salto: 0.25, notaDur: 2.5, ataque: 0.25,
-  bpm: 72, passos: 16, pulsos: 5, giro: 0, prob: 0.8, humano: 12, fatias: 1, decai: 0.35, mascara: 0,
+  bpm: 72, passos: 16, pulsos: 5, giro: 0, prob: 0.8, humano: 12, swing: 0, acento: 0, virada: 0, envio: 1, mascaraB: 0, formaB: 0, kit: 0, hp: 20, forma: 255, fatias: 1, decai: 0.35, mascara: 0,
 }
 
 /**
@@ -187,6 +205,32 @@ export type Grao = {
 
 const limitar = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v))
 const panDe = (p: ParamsCamada, r: Rng) => limitar((p.centro ?? 0) + (r() * 2 - 1) * p.pan, -1, 1)
+
+/**
+ * Agenda trechos longos e contínuos para a camada `ambiente` (field recording sem cortes/crops):
+ * avança linearmente pelo arquivo com crossfade longo, só aplicando pitch, filtro/EQ e pan.
+ */
+export function agendarAmbiente(
+  p: ParamsCamada,
+  durSample: number,
+  desde: number,
+  ate: number,
+): { graos: Grao[]; prox: number } {
+  const graos: Grao[] = []
+  if (durSample <= 0.2) return { graos, prox: ate }
+  const rate = Math.pow(2, p.pitch / 12)
+  const chunk = Math.min(durSample, 10)
+  const passo = Math.max(1.5, chunk * 0.75)
+  let t = desde
+  while (t < ate) {
+    const offset = ((t * rate) % durSample + durSample) % durSample
+    const durReal = Math.min(chunk, durSample - offset)
+    const dur = Math.max(0.5, durReal / rate)
+    graos.push({ t, offset, dur, rate, reverso: false, pan: p.centro, ganho: 0.9, forma: 'nota' })
+    t += Math.min(passo, dur * 0.75)
+  }
+  return { graos, prox: t }
+}
 
 /**
  * Melodia: passeio aleatório na escala, em duas oitavas em volta da raiz. Salto pequeno é mais
@@ -314,21 +358,29 @@ export function alternarPasso(p: ParamsCamada, k: number): number {
 export function agendarGolpes(p: ParamsCamada, durSample: number, origem: number, desde: number, ate: number, r: Rng): Grao[] {
   const ps = passoS(p.bpm)
   const pad = padraoPerc(p)
+  const padB = (p.mascaraB ?? 0) >= MANUAL ? padraoPerc({ ...p, mascara: p.mascaraB }) : null
   const n = pad.length
   const eps = 1e-9
   const rate = Math.pow(2, p.pitch / 12)
   const fatias = Math.max(1, Math.round(p.fatias))
   const graos: Grao[] = []
   for (let k = Math.ceil((desde - origem) / ps - eps); origem + k * ps < ate - eps; k++) {
-    if (!pad[((k % n) + n) % n]) continue
+    // arranjo: compasso desligado na forma não toca nada desta peça
+    if (!(((p.forma ?? 255) >> (Math.floor(k / 16) % 8)) & 1)) continue
+    const usaB = padB && (((p.formaB ?? 0) >> (Math.floor(k / 16) % 8)) & 1)
+    const escrito = (usaB ? padB : pad)[((k % n) + n) % n]
+    // virada: nos 4 últimos passos do 4º compasso, os vazios podem ganhar um golpe mais fraco
+    if (!escrito && !((p.virada ?? 0) > 0 && Math.floor(k / 16) % 4 === 3 && k % 16 >= 12 && r() < p.virada)) continue
+    // acento pela posição: cabeça do tempo inteira, contratempo menos, semicolcheia solta menos ainda
+    const forca = 1 - (p.acento ?? 0) * (k % 4 === 0 ? 0 : k % 2 === 0 ? 0.35 : 0.6)
     const toca = r() < p.prob
     const fatia = Math.floor(r() * fatias)
-    const atraso = (r() * p.humano) / 1000
+    const atraso = (r() * p.humano) / 1000 + (k % 2 ? ((p.swing ?? 0) * ps) / 3 : 0)
     const pan = panDe(p, r)
     if (!toca) continue
     const offset = (fatia / fatias) * durSample
     const dur = Math.max(0.005, Math.min(p.decai * rate, durSample - offset))
-    graos.push({ t: origem + k * ps + atraso, offset, dur, rate, reverso: false, pan, ganho: 0.9, forma: 'golpe' })
+    graos.push({ t: origem + k * ps + atraso, offset, dur, rate, reverso: false, pan, ganho: 0.9 * forca * (escrito ? 1 : 0.6), forma: 'golpe' })
   }
   return graos
 }
@@ -452,9 +504,10 @@ export type ParamsMestre = {
   chiado: number    // dB
   sala: number      // 0..1 wet do reverb
   volume: number    // dB
+  link?: number     // 0..1 telefonia/rádio codec + packet loss (estilo Funkloch)
 }
 // estalo desligado por padrão: quem quiser poeira liga no knob crackle
-export const MESTRE_PADRAO: ParamsMestre = { escuro: 2200, wow: 0.35, estalo: 0, chiado: -52, sala: 0.35, volume: -3 }
+export const MESTRE_PADRAO: ParamsMestre = { escuro: 2200, wow: 0.35, estalo: 0, chiado: -52, sala: 0.35, volume: -3, link: 0 }
 
 export type EstadoInicial = {
   camadas: ParamsCamada[]

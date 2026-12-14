@@ -52,6 +52,33 @@ const lerp = (a: number, b: number, k: number) => a + (b - a) * k
 const mix = (a: RGB, b: RGB, k: number): RGB => [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)]
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
 
+function hslParaRgb(h: number, s: number, l: number): RGB {
+  const c = (1 - Math.abs(2 * l - 1)) * s
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+  const m = l - c / 2
+  const [r, g, b] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x]
+    : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x]
+  return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)]
+}
+
+/** Gera uma paleta harmônica aleatória mantendo o fundo da casa. */
+export function paletaGenerativa(seed: number, base: Paleta): Paleta {
+  const r = rng(seed)
+  const h0 = r() * 360
+  const passo = 28 + r() * 55   // análoga até triádica
+  const stops: RGB[] = Array.from({ length: 5 }, (_, i) => {
+    const h = (h0 + i * passo + (r() - 0.5) * 18 + 360) % 360
+    const s = 0.62 + r() * 0.30
+    const l = 0.52 + r() * 0.24
+    return hslParaRgb(h, s, l)
+  })
+  return {
+    stops,
+    neutro: hslParaRgb((h0 + 180) % 360, 0.14, 0.58),
+    fundo: base.fundo,
+  }
+}
+
 /**
  * Cor do sample a partir da medida do banco:
  * - centroide escolhe a posição entre os tokens (grave e quente → agudo e frio), em escala log de 150 a 6000 Hz
@@ -113,6 +140,12 @@ export function graoParaTraco(g: Grao, info: InfoGrao, lado = LADO): Traco {
   }
 }
 
+export type ModoPincel = 'grafite' | 'nebula' | 'slime' | 'chladni'
+export const MODOS_PINCEL: ModoPincel[] = ['grafite', 'nebula', 'slime', 'chladni']
+
+type AgenteSlime = { x: number; y: number; ang: number; cor: RGB; vida: number; esp: number }
+const SLIME_GRID = 128
+
 /* ── o pintor: desenha em qualquer canvas 2D (tela ao vivo ou OffscreenCanvas do export) ── */
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
 
@@ -122,15 +155,22 @@ export class Pintor {
   private ctx: Ctx
   private lado: number
   private paleta: Paleta
+  modo: ModoPincel
+  private trilha = new Float32Array(SLIME_GRID * SLIME_GRID)
+  private agentes: AgenteSlime[] = []
 
-  constructor(ctx: Ctx, paleta: Paleta, seed: number, lado = LADO, camadas = 6) {
+  constructor(ctx: Ctx, paleta: Paleta, seed: number, lado = LADO, camadas = 6, modo: ModoPincel = 'grafite') {
     this.ctx = ctx
     this.lado = lado
     this.paleta = paleta
+    this.modo = modo
     this.r = rng(seed)
     this.cicatriz = Array.from({ length: camadas }, () => new Float32Array(512))
     this.limpar()
   }
+
+  setModo(m: ModoPincel) { this.modo = m }
+  setPaleta(p: Paleta) { this.paleta = p }
 
   limpar() {
     const [r, g, b] = this.paleta.fundo
@@ -138,9 +178,14 @@ export class Pintor {
     this.ctx.fillStyle = `rgb(${r},${g},${b})`
     this.ctx.fillRect(0, 0, this.lado, this.lado)
     for (const c of this.cicatriz) c.fill(0)
+    this.trilha.fill(0)
+    this.agentes = []
   }
 
   traco(t: Traco) {
+    if (this.modo === 'nebula') { this.tracoNebula(t); return }
+    if (this.modo === 'slime') { this.tracoSlime(t); return }
+    if (this.modo === 'chladni') { this.tracoChladni(t); return }
     const c = this.ctx
     const [r, g, b] = t.cor
     const x1 = t.x + t.sentido * t.comprimento
@@ -159,6 +204,163 @@ export class Pintor {
     c.quadraticCurveTo(cx, cy, x1, y1)
     c.stroke()
     c.setLineDash([])
+  }
+
+  /** Pincel 2 · Nebula: halos bioluminescentes aditivos + esporos orbitais. */
+  private tracoNebula(t: Traco) {
+    const c = this.ctx
+    const [r, g, b] = t.cor
+    const raio = Math.max(4, Math.min(this.lado * 0.14, t.comprimento * 0.55))
+    const a = Math.min(0.45, (t.nitida ? t.alfa * 1.4 : t.alfa) * 0.7)
+    c.globalCompositeOperation = 'lighter'
+    const grad = c.createRadialGradient(t.x, t.y, 0, t.x, t.y, raio)
+    grad.addColorStop(0, `rgba(${r | 0},${g | 0},${b | 0},${a.toFixed(3)})`)
+    grad.addColorStop(0.45, `rgba(${r | 0},${g | 0},${b | 0},${(a * 0.35).toFixed(3)})`)
+    grad.addColorStop(1, `rgba(${r | 0},${g | 0},${b | 0},0)`)
+    c.fillStyle = grad
+    c.beginPath()
+    c.arc(t.x, t.y, raio, 0, Math.PI * 2)
+    c.fill()
+    // esporos orbitais quando tem drift ou nota tocada
+    const esporos = t.puida ? 4 : 2
+    c.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${Math.min(0.85, a * 1.8).toFixed(3)})`
+    for (let k = 0; k < esporos; k++) {
+      const ang = this.r() * Math.PI * 2
+      const dist = raio * (0.35 + this.r() * 0.9)
+      const sr = Math.max(0.8, t.largura * 0.9)
+      c.fillRect(t.x + Math.cos(ang) * dist, t.y + Math.sin(ang) * dist, sr, sr)
+    }
+  }
+
+  /** Pincel 3 · Slime (Physarum): hifas ramificadas com sensores químicos e frentes translúcidas. */
+  private tracoSlime(t: Traco) {
+    const c = this.ctx
+    const [r, g, b] = t.cor
+    const gx = clamp01(t.x / this.lado) * SLIME_GRID
+    const gy = clamp01(t.y / this.lado) * SLIME_GRID
+
+    // Semeia novas hifas na posição do grão (máx 260 vivas pra manter 60fps suave)
+    const qtd = t.nitida ? 4 : 2
+    for (let k = 0; k < qtd; k++) {
+      if (this.agentes.length >= 260) this.agentes.shift()
+      this.agentes.push({
+        x: gx,
+        y: gy,
+        ang: this.r() * Math.PI * 2,
+        cor: t.cor,
+        vida: 18 + Math.floor(this.r() * 28),
+        esp: Math.max(0.7, t.largura * (t.nitida ? 1.7 : 1.1)),
+      })
+    }
+
+    // Frente de crescimento translúcida (como a borda gelatinosa do Physarum)
+    if (t.nitida || t.alfa > 0.28) {
+      const raio = Math.max(4, Math.min(this.lado * 0.05, t.comprimento * 0.35))
+      c.globalCompositeOperation = 'lighter'
+      const grad = c.createRadialGradient(t.x, t.y, 0, t.x, t.y, raio)
+      grad.addColorStop(0, `rgba(${r | 0},${g | 0},${b | 0},0.16)`)
+      grad.addColorStop(0.7, `rgba(${r | 0},${g | 0},${b | 0},0.08)`)
+      grad.addColorStop(1, `rgba(${r | 0},${g | 0},${b | 0},0)`)
+      c.fillStyle = grad
+      c.beginPath()
+      c.arc(t.x, t.y, raio, 0, Math.PI * 2)
+      c.fill()
+    }
+
+    // Avança todas as hifas seguindo os sensores na grade química
+    const sensorDist = 2.6
+    const sensorAng = 0.45
+    const turnAng = 0.38
+    const step = 1.15
+    const esc = this.lado / SLIME_GRID
+    const ler = (x: number, y: number) => {
+      const ix = ((Math.floor(x) % SLIME_GRID) + SLIME_GRID) % SLIME_GRID
+      const iy = ((Math.floor(y) % SLIME_GRID) + SLIME_GRID) % SLIME_GRID
+      return this.trilha[iy * SLIME_GRID + ix]
+    }
+
+    c.globalCompositeOperation = 'source-over'
+    c.lineCap = 'round'
+    const vivos: AgenteSlime[] = []
+    for (const ag of this.agentes) {
+      const f = ler(ag.x + Math.cos(ag.ang) * sensorDist, ag.y + Math.sin(ag.ang) * sensorDist)
+      const fl = ler(ag.x + Math.cos(ag.ang - sensorAng) * sensorDist, ag.y + Math.sin(ag.ang - sensorAng) * sensorDist)
+      const fr = ler(ag.x + Math.cos(ag.ang + sensorAng) * sensorDist, ag.y + Math.sin(ag.ang + sensorAng) * sensorDist)
+      if (f > fl && f > fr) {
+        // segue reto
+      } else if (f < fl && f < fr) {
+        ag.ang += (this.r() < 0.5 ? -1 : 1) * turnAng
+      } else if (fl > fr) {
+        ag.ang -= turnAng
+      } else if (fr > fl) {
+        ag.ang += turnAng
+      }
+
+      const nx = (ag.x + Math.cos(ag.ang) * step + SLIME_GRID) % SLIME_GRID
+      const ny = (ag.y + Math.sin(ag.ang) * step + SLIME_GRID) % SLIME_GRID
+      const ix = Math.floor(nx)
+      const iy = Math.floor(ny)
+      this.trilha[iy * SLIME_GRID + ix] = Math.min(1, this.trilha[iy * SLIME_GRID + ix] + 0.35)
+
+      if (Math.abs(nx - ag.x) < 10 && Math.abs(ny - ag.y) < 10) {
+        const [ar, agc, ab] = ag.cor
+        c.strokeStyle = `rgba(${ar | 0},${agc | 0},${ab | 0},0.34)`
+        c.lineWidth = ag.esp
+        c.beginPath()
+        c.moveTo(ag.x * esc, ag.y * esc)
+        c.lineTo(nx * esc, ny * esc)
+        c.stroke()
+      }
+      ag.x = nx
+      ag.y = ny
+      ag.vida -= 1
+      if (ag.vida > 0) vivos.push(ag)
+    }
+    this.agentes = vivos
+  }
+
+  /** Pincel 4 · Chladni (Cymatics): areia fina assentando nas linhas nodais da placa vibrante. */
+  private tracoChladni(t: Traco) {
+    const c = this.ctx
+    const [r, g, b] = t.cor
+    const meia = this.lado / 2
+    // Frequência (pitch + camada) escolhe os modos (n, m) da placa quadrada
+    const freqNorm = clamp01(0.5 + t.inclina * 0.45)
+    const n = 1 + Math.floor(freqNorm * 5) + (t.camada % 3)
+    const m = 2 + Math.floor((1 - freqNorm) * 6) + ((t.camada + 1) % 3)
+    const sgn = t.sentido
+
+    const z = (nx: number, ny: number) =>
+      Math.cos(n * Math.PI * nx) * Math.cos(m * Math.PI * ny) +
+      sgn * Math.cos(m * Math.PI * nx) * Math.cos(n * Math.PI * ny)
+
+    const qtd = t.nitida ? 110 : 65
+    const tam = Math.max(0.8, (this.lado / 512) * 1.15)
+    const alfa = Math.min(0.88, 0.25 + t.alfa * 1.2)
+    c.globalCompositeOperation = 'source-over'
+    c.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${alfa.toFixed(3)})`
+
+    for (let k = 0; k < qtd; k++) {
+      // Semeia em torno do ponto do grão ou pela placa toda e relaxa até a linha nodal (z ≈ 0)
+      let nx = (this.r() * 2 - 1) * 0.96
+      let ny = (this.r() * 2 - 1) * 0.96
+      for (let it = 0; it < 4; it++) {
+        const val = z(nx, ny)
+        if (Math.abs(val) < 0.06) break
+        const eps = 0.012
+        const gx = (z(nx + eps, ny) - val) / eps
+        const gy = (z(nx, ny + eps) - val) / eps
+        const mag = gx * gx + gy * gy + 1e-4
+        const passo = Math.max(-0.08, Math.min(0.08, val / mag))
+        nx -= gx * passo
+        ny -= gy * passo
+      }
+      if (Math.abs(z(nx, ny)) < 0.24) {
+        const px = meia + (nx + (this.r() - 0.5) * 0.018) * meia
+        const py = meia + (ny + (this.r() - 0.5) * 0.018) * meia
+        c.fillRect(px, py, tam, tam)
+      }
+    }
   }
 
   grao(g: Grao, info: InfoGrao) {
@@ -182,6 +384,9 @@ export class Pintor {
    * (LP fechado) = a tinta seca mais depressa, envelhece.
    */
   secar(sala: number, escuroHz: number) {
+    if (this.modo === 'slime') {
+      for (let i = 0; i < this.trilha.length; i++) this.trilha[i] *= 0.94
+    }
     const tau = 0.6 + sala * 8
     const envelhece = Math.sqrt(2200 / Math.max(400, escuroHz))
     // traço fino some rápido se secar no mesmo ritmo da mancha antiga: seca a 1/3 disso

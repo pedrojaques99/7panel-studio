@@ -20,11 +20,11 @@
 
 /* ── o tom ───────────────────────────────────────────────────────── */
 
-/** O único hue do app. Tudo abaixo é este verde em luminosidades diferentes. */
-export const TOM = '#33ff66'
+/** O único hue do app: o ciano `--brand` do jaques-os, sobre o fundo quente oklch. */
+export const TOM = 'oklch(0.8285 0.119 204.63)'
 
-export const FUNDO = '#080b07'
-export const FUNDO_ALTO = '#0d120b'
+export const FUNDO = 'oklch(0.155 0.004 70)'
+export const FUNDO_ALTO = 'oklch(0.195 0.004 70)'
 
 /**
  * Escala de tinta, do que decide ao que quase some.
@@ -32,16 +32,16 @@ export const FUNDO_ALTO = '#0d120b'
  * Use SEMPRE de cima pra baixo, e economize o topo: `t100` é para o número que
  * decide, um por bloco. Rótulo nunca passa de `t45`.
  */
-export const t100 = '#d9ffe3'
-export const t70 = 'rgba(217,255,227,0.70)'
-export const t45 = 'rgba(217,255,227,0.45)'
-export const t25 = 'rgba(217,255,227,0.25)'
-export const t12 = 'rgba(217,255,227,0.12)'
-export const t06 = 'rgba(217,255,227,0.06)'
+export const t100 = 'oklch(0.955 0.004 80)'
+export const t70 = 'oklch(0.82 0.005 75)'
+export const t45 = 'oklch(0.68 0.006 75)'
+export const t25 = 'oklch(0.48 0.005 75)'
+export const t12 = 'oklch(0.26 0.005 70)'
+export const t06 = 'oklch(0.21 0.004 70)'
 
 /** Aceso. O único uso de saturação cheia, e só no estado ativo. */
 export const ACESO = TOM
-export const ACESO_FRACO = 'rgba(51,255,102,0.16)'
+export const ACESO_FRACO = 'color-mix(in oklab, oklch(0.8285 0.119 204.63) 16%, transparent)'
 
 export const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace'
 

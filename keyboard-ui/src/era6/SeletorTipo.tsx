@@ -7,6 +7,7 @@ import { estilo } from './estilo'
 
 const OPCOES: { tipo: TipoCamada; curto: string; nome: string }[] = [
   { tipo: 'textura', curto: 'tex', nome: 'texture: a cloud of grains' },
+  { tipo: 'ambiente', curto: 'amb', nome: 'ambient: continuous field recording without crops' },
   { tipo: 'melodia', curto: 'mel', nome: 'melody: notes on a scale, played from the sample' },
   { tipo: 'percussao', curto: 'perc', nome: 'percussion: euclidean hits cut from the sample' },
 ]
